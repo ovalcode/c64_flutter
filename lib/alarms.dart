@@ -18,7 +18,7 @@ final class Alarm extends LinkedListEntry<Alarm> {
     _targetClock = _alarms.getCurrentCpuCount() + ticks;
   }
 
-  getRemainingTicks() {
+  int getRemainingTicks() {
     return _targetClock - _alarms.getCurrentCpuCount();
   }
 

@@ -1,15 +1,20 @@
 import 'dart:typed_data' as type_data;
 
 import 'package:c64_flutter/memory.dart';
+import 'package:c64_flutter/raster_change_pool.dart';
 
 import 'alarms.dart';
 
 class Vicii {
   final type_data.ByteData _regs = type_data.ByteData(0x50);
   late final Memory memory;
+  /* cycle-17 ) *8 + 32*/
   late type_data.Uint32List image;
+  final RasterChangePool rasterPool = RasterChangePool();
   final type_data.Uint8List c64Buffer = type_data.Uint8List(400*284);
   late final Alarms _alarms;
+  int currentRasterBorder = 0;
+  int? nextLineBorderColor;
   Alarm? _vicAlarm;
   bool _frameFinished = false;
   int yReg = 0;
@@ -69,6 +74,26 @@ X coo. \\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\
   }
 
   setReg(int address, int value) {
+
+    switch (address & 0x3f) {
+      case 0x20:
+        int cycle = 63 - _vicAlarm!.getRemainingTicks();
+        int posX = (cycle - 17) * 8 + 32;
+        if (posX <= 0) {
+          currentRasterBorder = value;
+        } else if (posX > 0 && posX < 384) {
+          var rasterElement = rasterPool.allocate();
+          rasterElement.value = value;
+          rasterElement.where = (cycle - 17) * 8 + 32;
+        } else {
+          nextLineBorderColor = value;
+        }
+        /* cycle-17 ) *8 + 32*/
+        print('Process is waiting.');
+      default:
+        // print('Unknown status.');
+    }
+
     _regs.setInt8(address & 0x3f, value);
   }
 
@@ -89,8 +114,11 @@ X coo. \\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\
     // Exit if v-blanking
     if (yReg >= 17 && yReg <= 300) {
       drawScanLine();
+      currentPosStartLine = currentPosStartLine + 400;
     }
-
+    currentRasterBorder = nextLineBorderColor ?? currentRasterBorder;
+    nextLineBorderColor = null;
+    rasterPool.clear();
     yReg++;
     if (yReg == 312) {
       _frameFinished = true;
@@ -104,21 +132,70 @@ X coo. \\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\
   void drawScanLine() {
     int borderColor = _regs.getInt8(0x20);
     int backgroundColor = _regs.getInt8(0x21);
-    // process full border
     if (yReg < 51) {
-      c64Buffer.fillRange(currentPosStartLine, currentPosStartLine + 400, borderColor);
+      int xs;
+      if (rasterPool.count > 0) {
+        for (var i = xs = 0; i < rasterPool.count; i++) {
+          var xe = rasterPool.actions[i].where;
+          if (xs < xe) {
+            c64Buffer.fillRange(
+                currentPosStartLine + xs, currentPosStartLine + xe,
+                currentRasterBorder);
+            xs = xe;
+          }
+          currentRasterBorder = rasterPool.actions[i].value;
+        }
+        c64Buffer.fillRange(
+            currentPosStartLine + xs, currentPosStartLine + 400,
+            currentRasterBorder);
+
+      } else {
+        c64Buffer.fillRange(currentPosStartLine, currentPosStartLine + 400, currentRasterBorder);
+      }
+      return;
     }
 
     visibleVerticalRegion = yReg < 251 && yReg >= 51;
     var displayEnabled = (_regs.getUint8(0x11) & 0x10) != 0 ? true : false;
     if (visibleVerticalRegion && displayEnabled) {
-      // process visible screen line
       if (charLine == 0) {
         _charCodeBuffer = memory.readVicRange(videoMatrixPos | 1024, 40);
       }
-      c64Buffer.fillRange(currentPosStartLine, currentPosStartLine + 40, borderColor);
+      int xs, i;
+
+      for (i = xs = 0; i < rasterPool.count && rasterPool.actions[i].where < 40; i++) {
+        var xe = rasterPool.actions[i].where;
+        if (xs < xe) {
+          c64Buffer.fillRange(
+              currentPosStartLine + xs, currentPosStartLine + xe,
+              currentRasterBorder);
+          xs = xe;
+        }
+        currentRasterBorder = rasterPool.actions[i].value;
+      }
+      c64Buffer.fillRange(
+          currentPosStartLine + xs, currentPosStartLine + 40,
+          currentRasterBorder);
+
       c64Buffer.fillRange(currentPosStartLine + 40, currentPosStartLine + 40 + 320, backgroundColor);
-      c64Buffer.fillRange(currentPosStartLine + 40 + 320, currentPosStartLine + 40 + 320 + 40, borderColor);
+      for (; i < rasterPool.count && rasterPool.actions[i].where <= 320+40; i++) {
+        currentRasterBorder = rasterPool.actions[i].value;
+      }
+
+      for (xs = 320+40; i < rasterPool.count; i++) {
+        int xe = rasterPool.actions[i].where;
+        if (xs < xe) {
+          c64Buffer.fillRange(
+              currentPosStartLine + xs, currentPosStartLine + xe -1,
+              currentRasterBorder);
+          xs = xe;
+        }
+        currentRasterBorder = rasterPool.actions[i].value;
+      }
+      c64Buffer.fillRange(
+          currentPosStartLine + xs, currentPosStartLine + 400 -1,
+          currentRasterBorder);
+
       var charDrawPointer = currentPosStartLine + 40;
       for (var charCode in _charCodeBuffer) {
         var bitmapRow = memory.readVic((charCode << 3) | charLine | 0x1000);
@@ -151,7 +228,22 @@ X coo. \\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\
 
     } else {
       // process full border
-      c64Buffer.fillRange(currentPosStartLine, currentPosStartLine + 400, borderColor);
+
+      int i, xs;
+      for (i = xs = 0; i < rasterPool.count; i++) {
+        var xe = rasterPool.actions[i].where;
+        if (xs < xe) {
+          c64Buffer.fillRange(
+              currentPosStartLine + xs, currentPosStartLine + xe,
+              currentRasterBorder);
+          xs = xe;
+        }
+        currentRasterBorder = rasterPool.actions[i].value;
+      }
+      c64Buffer.fillRange(
+          currentPosStartLine + xs, currentPosStartLine + 400,
+          currentRasterBorder);
+
     }
 
     if (visibleVerticalRegion) {
@@ -161,7 +253,6 @@ X coo. \\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\
         videoMatrixPos = videoMatrixPos + 40;
       }
     }
-    currentPosStartLine = currentPosStartLine + 400;
   }
 
   void renderDisplayImage() {

@@ -80,7 +80,7 @@ class Tape implements TapeMemoryInterface {
       setupAlarms();
     } else {
       _tapeAlarm!.unlink();
-      _remainingPulseTicks = _tapeAlarm?.getRemainingTicks();
+      _remainingPulseTicks = _tapeAlarm!.getRemainingTicks();
     }
   }
 }
