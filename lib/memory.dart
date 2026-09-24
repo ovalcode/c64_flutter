@@ -9,6 +9,7 @@ class Memory {
   late type_data.ByteData _character;
   late type_data.ByteData _kernal;
   late TapeMemoryInterface _tape;
+  var vicBank = 0;
   late Vicii vic;
   var _readCount = 0;
   var _kernelEnabled = true;
@@ -16,6 +17,8 @@ class Memory {
   late type_data.Uint32List image;
 
   final type_data.ByteData _ram = type_data.ByteData(64*1024);
+  final type_data.ByteData _colorRam = type_data.ByteData(1024);
+
   late final Cia1 cia1;
 
   Memory();
@@ -40,10 +43,16 @@ class Memory {
   }
 
   setMem(int value, int address ) {
-    if ((address >> 8) == 0xDC) {
+    var addressHigh = address >> 8;
+    var addressLow = address & 0xff;
+    if (addressHigh == 0xDC) {
       cia1.setMem(address, value);
-    } else if ((address >> 8) == 0xD0) {
+    } else if (addressHigh == 0xD0) {
       vic.setReg(address, value);
+    } else if (address >= 0xD800 && address <= 0xDBFF) {
+      _colorRam.setInt8(address & 0x3FF, value);
+    } else if (address == 0xDD00) {
+      vicBank = value & 3;
     } else if (address == 1) {
       _ram.setInt8(address, value);
       _tape.setMotor((value & 0x20) == 0 );
@@ -65,6 +74,10 @@ class Memory {
       return cia1.getMem(address);
     } else if ((address >> 8) == 0xD0) {
       return vic.getReg(address);
+    } else if (address >= 0xD800 && address <= 0xDBFF) {
+      return _colorRam.getInt8(address & 0x3FF);
+    } else if (address == 0xDD00) {
+      return vicBank;
     } else if (address == 1) {
       var value = _ram.getUint8(address) & 0xef;
       return value | _tape.getCassetteSense();
@@ -78,13 +91,15 @@ class Memory {
     return storage.getUint8(resolvedAddress);
   }
 
-  type_data.Uint8List readVicRange(int address, int count) {
+  (type_data.Uint8List, type_data.Uint8List) readVicRange(int address, int count) {
     var (storage, resolvedAddress) = _resolveVicAddress(address);
-    return storage.buffer.asUint8List(resolvedAddress, count);
+    return (storage.buffer.asUint8List(resolvedAddress, count),
+      _colorRam.buffer.asUint8List(address & 0x3FF, count));
   }
 
   (type_data.ByteData, int) _resolveVicAddress(address) {
-    if (address >= 0x1000) {
+    address = address | ((~vicBank & 3) << 14);
+    if (address >= 0x1000 && ((vicBank & 1) == 1)) {
       return (_character, address & 0xfff);
     }
     return (_ram, address);

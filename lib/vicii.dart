@@ -23,6 +23,7 @@ class Vicii {
   int charLine = 0;
   int videoMatrixPos = 0;
   late type_data.Uint8List _charCodeBuffer;
+  late type_data.Uint8List _colorRamBuffer;
 
   static const List<int> c64Colors = [
   0xFF000000, // Black
@@ -159,7 +160,10 @@ X coo. \\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\
     var displayEnabled = (_regs.getUint8(0x11) & 0x10) != 0 ? true : false;
     if (visibleVerticalRegion && displayEnabled) {
       if (charLine == 0) {
-        _charCodeBuffer = memory.readVicRange(videoMatrixPos | 1024, 40);
+        var screenMemBase = (_regs.getInt8(0x18) & 0xf0) << 6;
+        var result = memory.readVicRange(videoMatrixPos | screenMemBase, 40);
+        _charCodeBuffer = result.$1;
+        _colorRamBuffer = result.$2;
       }
       int xs, i;
 
@@ -177,7 +181,11 @@ X coo. \\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\
           currentPosStartLine + xs, currentPosStartLine + 40,
           currentRasterBorder);
 
-      c64Buffer.fillRange(currentPosStartLine + 40, currentPosStartLine + 40 + 320, backgroundColor);
+      if ((_regs.getInt8(0x11) & 0x20) == 0) {
+        c64Buffer.fillRange(
+            currentPosStartLine + 40, currentPosStartLine + 40 + 320,
+            backgroundColor);
+      }
       for (; i < rasterPool.count && rasterPool.actions[i].where <= 320+40; i++) {
         currentRasterBorder = rasterPool.actions[i].value;
       }
@@ -196,34 +204,15 @@ X coo. \\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\
           currentPosStartLine + xs, currentPosStartLine + 400 -1,
           currentRasterBorder);
 
-      var charDrawPointer = currentPosStartLine + 40;
-      for (var charCode in _charCodeBuffer) {
-        var bitmapRow = memory.readVic((charCode << 3) | charLine | 0x1000);
-        if (bitmapRow & 0x80 != 0) {
-          c64Buffer[charDrawPointer] = 14;
-        }
-        if (bitmapRow & 0x40 != 0) {
-          c64Buffer[charDrawPointer + 1] = 14;
-        }
-        if (bitmapRow & 0x20 != 0) {
-          c64Buffer[charDrawPointer + 2] = 14;
-        }
-        if (bitmapRow & 0x10 != 0) {
-          c64Buffer[charDrawPointer + 3] = 14;
-        }
-        if (bitmapRow & 0x08 != 0) {
-          c64Buffer[charDrawPointer + 4] = 14;
-        }
-        if (bitmapRow & 0x04 != 0) {
-          c64Buffer[charDrawPointer + 5] = 14;
-        }
-        if (bitmapRow & 0x02 != 0) {
-          c64Buffer[charDrawPointer + 6] = 14;
-        }
-        if (bitmapRow & 0x01 != 0) {
-          c64Buffer[charDrawPointer + 7] = 14;
-        }
-        charDrawPointer = charDrawPointer + 8;
+      var bitmapMode = (_regs.getInt8(0x11) & 0x20) != 0;
+      var multiColorMode = (_regs.getInt8(0x16) & 0x10) != 0;
+
+      if (!bitmapMode) {
+        drawStandardTextLine();
+      } else if (bitmapMode && !multiColorMode) {
+        drawBitmapModeLine();
+      } else if (bitmapMode && multiColorMode) {
+        drawBitmapMcmModeLine();
       }
 
     } else {
@@ -252,6 +241,112 @@ X coo. \\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\
       if (charLine == 0) {
         videoMatrixPos = videoMatrixPos + 40;
       }
+    }
+  }
+
+  void drawStandardTextLine() {
+    var charDrawPointer = currentPosStartLine + 40;
+    for (int i = 0; i < _charCodeBuffer.length; i++) {
+      int charCode = _charCodeBuffer[i];
+      int colorCode = _colorRamBuffer[i];
+      var bitmapRow = memory.readVic((charCode << 3) | charLine | 0x1000);
+      if (bitmapRow & 0x80 != 0) {
+        c64Buffer[charDrawPointer] = colorCode;
+      }
+      if (bitmapRow & 0x40 != 0) {
+        c64Buffer[charDrawPointer + 1] = colorCode;
+      }
+      if (bitmapRow & 0x20 != 0) {
+        c64Buffer[charDrawPointer + 2] = colorCode;
+      }
+      if (bitmapRow & 0x10 != 0) {
+        c64Buffer[charDrawPointer + 3] = colorCode;
+      }
+      if (bitmapRow & 0x08 != 0) {
+        c64Buffer[charDrawPointer + 4] = colorCode;
+      }
+      if (bitmapRow & 0x04 != 0) {
+        c64Buffer[charDrawPointer + 5] = colorCode;
+      }
+      if (bitmapRow & 0x02 != 0) {
+        c64Buffer[charDrawPointer + 6] = colorCode;
+      }
+      if (bitmapRow & 0x01 != 0) {
+        c64Buffer[charDrawPointer + 7] = colorCode;
+      }
+      charDrawPointer = charDrawPointer + 8;
+    }
+  }
+
+  void drawBitmapModeLine () {
+    var charDrawPointer = currentPosStartLine + 40;
+    var bitmapOffset = (_regs.getInt8(0x18) & 8) == 8 ? 0x2000 : 0;
+    for (int i = 0, currentBlock = videoMatrixPos; i < _charCodeBuffer.length; i++, currentBlock++) {
+      int charCode = _charCodeBuffer[i];
+      int foregroundColor = charCode >> 4;
+      int backgroundColor = charCode & 0xf;
+      var bitmapRow = memory.readVic((currentBlock << 3) | charLine | bitmapOffset);
+      c64Buffer[charDrawPointer] = (bitmapRow & 0x80 != 0) ? foregroundColor : backgroundColor;
+      c64Buffer[charDrawPointer + 1] = (bitmapRow & 0x40 != 0) ? foregroundColor : backgroundColor;
+      c64Buffer[charDrawPointer + 2] = (bitmapRow & 0x20 != 0) ? foregroundColor : backgroundColor;
+      c64Buffer[charDrawPointer + 3] = (bitmapRow & 0x10 != 0) ? foregroundColor : backgroundColor;
+      c64Buffer[charDrawPointer + 4] = (bitmapRow & 0x8 != 0) ? foregroundColor : backgroundColor;
+      c64Buffer[charDrawPointer + 5] = (bitmapRow & 0x4 != 0) ? foregroundColor : backgroundColor;
+      c64Buffer[charDrawPointer + 6] = (bitmapRow & 0x2 != 0) ? foregroundColor : backgroundColor;
+      c64Buffer[charDrawPointer + 7] = (bitmapRow & 0x1 != 0) ? foregroundColor : backgroundColor;
+
+      charDrawPointer = charDrawPointer + 8;
+    }
+  }
+
+  void drawBitmapMcmModeLine () {
+    var charDrawPointer = currentPosStartLine + 40;
+    var bitmapOffset = (_regs.getInt8(0x18) & 8) == 8 ? 0x2000 : 0;
+    // %00 uses the global background color register ($D021)
+    int globalBgColor = _regs.getInt8(0x21) & 0x0f;
+
+    for (int i = 0, currentBlock = videoMatrixPos; i < _charCodeBuffer.length; i++, currentBlock++) {
+      int charCode = _charCodeBuffer[i];
+      // Extract the two nibbles from Screen RAM for this 8x8 block
+      int color0 = charCode >> 4;       // High nibble -> maps to code %01
+      int color1 = charCode & 0x0f;     // Low nibble  -> maps to code %10
+      int color2 = _colorRamBuffer[i];
+
+      var bitmapRow = memory.readVic((currentBlock << 3) | charLine | bitmapOffset);
+
+      int resolvedColor;
+
+      // Pair 1 (Bits 7-6)
+      resolvedColor = _resolveMultiColorColor((bitmapRow >> 6) & 0x03, globalBgColor, color0, color1, color2);
+      c64Buffer[charDrawPointer]     = resolvedColor;
+      c64Buffer[charDrawPointer + 1] = resolvedColor;
+
+      // Pair 2 (Bits 5-4)
+      resolvedColor = _resolveMultiColorColor((bitmapRow >> 4) & 0x03, globalBgColor, color0, color1, color2);
+      c64Buffer[charDrawPointer + 2]     = resolvedColor;
+      c64Buffer[charDrawPointer + 3] = resolvedColor;
+
+      // Pair 3 (Bits 3-2)
+      resolvedColor = _resolveMultiColorColor((bitmapRow >> 2) & 0x03, globalBgColor, color0, color1, color2);
+      c64Buffer[charDrawPointer + 4]     = resolvedColor;
+      c64Buffer[charDrawPointer + 5] = resolvedColor;
+
+      // Pair 4 (Bits 1-0)
+      resolvedColor = _resolveMultiColorColor((bitmapRow >> 0) & 0x03, globalBgColor, color0, color1, color2);
+      c64Buffer[charDrawPointer + 6]     = resolvedColor;
+      c64Buffer[charDrawPointer + 7] = resolvedColor;
+
+      charDrawPointer = charDrawPointer + 8;
+    }
+  }
+
+  int _resolveMultiColorColor(int pair, int bg0, int c0, int c1, int c2) {
+    switch (pair) {
+      case 0: return bg0; // %00: Global background ($D021)
+      case 1: return c0;  // %01: Screen RAM high nibble
+      case 2: return c1;  // %10: Screen RAM low nibble
+      case 3: return c2;  // %11: Color RAM lower nibble
+      default: return 0;
     }
   }
 
