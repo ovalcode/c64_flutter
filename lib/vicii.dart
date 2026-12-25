@@ -71,7 +71,11 @@ X coo. \\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\
   }
 
   int getReg(int address) {
-    return _regs.getUint8(address & 0x3f);
+    if (address == 0x12) {
+      return yReg & 0xFF;
+    } else {
+      return _regs.getUint8(address & 0x3f);
+    }
   }
 
   setReg(int address, int value) {

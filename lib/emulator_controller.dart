@@ -44,6 +44,7 @@ class EmulatorController implements KeyInfo{
     vic = Vicii(alarms);
     memory.setCia1(cia1);
     memory.populateMem(basicData, characterData, kernalData);
+    memory.initializePlaTables();
     memory.setTape(tape);
     vic.memory = memory;
     memory.vic = vic;
@@ -64,7 +65,6 @@ class EmulatorController implements KeyInfo{
   }
 
   void setCanvasArray(type_data.Uint32List byteArray) {
-    // memory.setByteArray(byteArray);
     vic.image = byteArray;
   }
 
